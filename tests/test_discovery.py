@@ -139,13 +139,13 @@ class StudioAlbumsTests(unittest.TestCase):
             {"release-group-count": 300, "release-groups": []},  # empty -> break
         ]
         with mock.patch.object(discovery, "_get_json", side_effect=pages):
-            name, albums = discovery.studio_albums("Band")
+            _, albums = discovery.studio_albums("Band")
         self.assertEqual([a["title"] for a in albums], ["First"])
 
     def test_cancelled_before_fetch(self):
         pages = [{"artists": [{"id": "MBID", "name": "Band"}]}]
         with mock.patch.object(discovery, "_get_json", side_effect=pages):
-            name, albums = discovery.studio_albums("Band", is_cancelled=lambda: True)
+            _, albums = discovery.studio_albums("Band", is_cancelled=lambda: True)
         self.assertEqual(albums, [])
 
     def test_missing_canonical_name_falls_back_to_input(self):

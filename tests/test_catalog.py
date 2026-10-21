@@ -146,9 +146,11 @@ class CatalogTests(unittest.TestCase):
             cat = Catalog(cat_path)
             cat.add("A", "Song", "Album", "", "lyrics")
 
-            with patch.object(Path, "open", side_effect=OSError("boom")):
-                with self.assertRaises(OSError):
-                    cat._save()
+            with (
+                patch.object(Path, "open", side_effect=OSError("boom")),
+                self.assertRaises(OSError),
+            ):
+                cat._save()
 
     def test_remove_album_removes_every_track(self):
         with TemporaryDirectory() as tmp:
@@ -342,6 +344,30 @@ class CatalogTests(unittest.TestCase):
             )
             self.assertEqual(cat.get("A", "Song", "Album")["added"], original_added)
             self.assertEqual(cat.get("A", "Song", "Album")["lyrics"], "updated lyrics")
+
+    def test_add_keeps_genius_fields_when_not_given(self):
+        with TemporaryDirectory() as tmp:
+            cat = Catalog(Path(tmp) / "catalog.json")
+            cat.add(
+                "A", "Song", "Album", "2020", "v1", genius_id=7, lyrics_updated_at=100
+            )
+            cat.add("A", "Song", "Album", "2020", "edited")
+            entry = cat.get("A", "Song", "Album")
+            self.assertEqual((entry["genius_id"], entry["lyrics_updated_at"]), (7, 100))
+
+            cat.add("A", "Song", "Album", "2020", "v2", lyrics_updated_at=200)
+            self.assertEqual(cat.get("A", "Song", "Album")["lyrics_updated_at"], 200)
+
+    def test_add_many_stores_and_keeps_genius_fields(self):
+        with TemporaryDirectory() as tmp:
+            cat_path = Path(tmp) / "catalog.json"
+            cat = Catalog(cat_path)
+            base = {"artist": "A", "title": "Song", "album": "Album", "lyrics": "v1"}
+            cat.add_many([{**base, "genius_id": 7, "lyrics_updated_at": 100}])
+            cat.add_many([{**base, "lyrics": "v2"}])
+            entry = Catalog(cat_path).get("A", "Song", "Album")
+            self.assertEqual((entry["genius_id"], entry["lyrics_updated_at"]), (7, 100))
+            self.assertEqual(entry["lyrics"], "v2")
 
     def test_same_song_different_albums_are_separate_entries(self):
         """Same (artist, title) under two albums must be stored as independent entries."""

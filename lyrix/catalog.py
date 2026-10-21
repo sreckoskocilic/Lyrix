@@ -66,7 +66,7 @@ def _release_year(album_data) -> str:
     for fmt in ("%B %d, %Y", "%B %Y"):
         try:
             # Genius release dates carry no timezone; only the year is used.
-            return str(datetime.strptime(release_date, fmt).year)  # noqa: DTZ007
+            return str(datetime.strptime(release_date, fmt).year)
         except ValueError:
             continue
     return ""
@@ -193,10 +193,13 @@ class Catalog:
         year: str,
         lyrics: str,
         track: int = 0,
+        genius_id: int | None = None,
+        lyrics_updated_at: int | None = None,
     ):
         with self._lock:
             key = self._key(artist, title, album)
-            existing_added = self._data.get(key, {}).get("added", "")
+            existing = self._data.get(key, {})
+            existing_added = existing.get("added", "")
             is_new = key not in self._data
             self._data[key] = {
                 "artist": artist,
@@ -207,6 +210,9 @@ class Catalog:
                 "lyrics": lyrics,
                 "added": existing_added
                 or datetime.now().astimezone().isoformat(timespec="seconds"),
+                "genius_id": genius_id or existing.get("genius_id"),
+                "lyrics_updated_at": lyrics_updated_at
+                or existing.get("lyrics_updated_at"),
             }
             if is_new:
                 parts = key.split("\t")
@@ -223,7 +229,8 @@ class Catalog:
         with self._lock:
             for e in entries:
                 key = self._key(e["artist"], e["title"], e.get("album", ""))
-                existing_added = self._data.get(key, {}).get("added", "")
+                existing = self._data.get(key, {})
+                existing_added = existing.get("added", "")
                 is_new = key not in self._data
                 self._data[key] = {
                     "artist": e["artist"],
@@ -233,6 +240,9 @@ class Catalog:
                     "track": e.get("track", 0),
                     "lyrics": e["lyrics"],
                     "added": existing_added or e.get("added") or now,
+                    "genius_id": e.get("genius_id") or existing.get("genius_id"),
+                    "lyrics_updated_at": e.get("lyrics_updated_at")
+                    or existing.get("lyrics_updated_at"),
                 }
                 if is_new:
                     parts = key.split("\t")

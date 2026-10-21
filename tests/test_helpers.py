@@ -68,5 +68,6 @@ class FormattingTests(unittest.TestCase):
         self.assertEqual(_extract_name({"name": "Artist"}), "Artist")
         self.assertEqual(_extract_name({"name": None}, "fallback"), "fallback")
 
+
 if __name__ == "__main__":
     unittest.main()

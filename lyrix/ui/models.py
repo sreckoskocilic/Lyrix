@@ -54,9 +54,7 @@ class CatalogModel(QAbstractListModel):
         return 0 if parent.isValid() else len(self._rows)
 
     @override
-    def data(
-        self, index: QModelIndex | QPersistentModelIndex, role: int = 0
-    ) -> object:
+    def data(self, index: QModelIndex | QPersistentModelIndex, role: int = 0) -> object:
         if not index.isValid() or not 0 <= index.row() < len(self._rows):
             return None
         name = self._roles.get(role)

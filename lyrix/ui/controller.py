@@ -83,6 +83,7 @@ def _build_track_entries(
     """Build catalog entry dicts from a Genius album tracks list."""
     entries = []
     for num, track in tracks:
+        body = _song_body(track)
         entries.append(
             {
                 "artist": artist_name,
@@ -91,9 +92,27 @@ def _build_track_entries(
                 "year": album_year,
                 "lyrics": track.to_text(),
                 "track": num if isinstance(num, int) else 0,
+                "genius_id": body.get("id"),
+                "lyrics_updated_at": body.get("lyrics_updated_at"),
             }
         )
     return entries
+
+
+def _song_body(song) -> dict:
+    # lyricsgenius keeps the raw API fields (id, lyrics_updated_at) only here.
+    return getattr(song, "_body", None) or {}
+
+
+def _sync_summary(name: str, changed: list[str], added: list[str]) -> str:
+    if not changed and not added:
+        return f"{name}: no changes"
+    parts = []
+    if changed:
+        parts.append(f"{len(changed)} changed ({', '.join(changed)})")
+    if added:
+        parts.append(f"{len(added)} new")
+    return f"{name}: " + ", ".join(parts)
 
 
 class Controller(QObject):
@@ -130,9 +149,7 @@ class Controller(QObject):
         self._current: dict | None = None
         self._pending_restore: dict | None = saved.get("last_selected") or None
         if self._pending_restore:
-            self._expanded.add(
-                self._pending_restore.get("artist", "").lower().strip()
-            )
+            self._expanded.add(self._pending_restore.get("artist", "").lower().strip())
             self._expanded_albums.add(
                 (
                     self._pending_restore.get("artist", "").lower().strip(),
@@ -468,9 +485,7 @@ class Controller(QObject):
 
     @Slot(int, result=int)
     def change_lyrics_size(self, delta: int) -> int:
-        size = max(
-            LYRICS_SIZE_MIN, min(LYRICS_SIZE_MAX, self._lyrics_size + delta)
-        )
+        size = max(LYRICS_SIZE_MIN, min(LYRICS_SIZE_MAX, self._lyrics_size + delta))
         if size != self._lyrics_size:
             self._lyrics_size = size
             if self._current is not None:
@@ -568,9 +583,7 @@ class Controller(QObject):
         if row["kind"] == "song":
             return f'Remove "{row["title"]}" from catalog?'
         if row["kind"] == "album":
-            count = len(
-                self.catalog.find_album(str(row["artist"]), str(row["album"]))
-            )
+            count = len(self.catalog.find_album(str(row["artist"]), str(row["album"])))
             return f"Remove all {count} song(s) in this album from the catalog?"
         count = len(self.catalog.find_by_artist(str(row["artist"])))
         return f'Remove all {count} song(s) by "{row["artist"]}" from the catalog?'
@@ -642,7 +655,14 @@ class Controller(QObject):
         album_name = (album_data.get("name") or "").strip() or SONGS_CATEGORY
         year = _release_year(album_data)
         try:
-            self.catalog.add(ss.artist, title, album_name, year, ss.to_text())
+            self.catalog.add(
+                ss.artist,
+                title,
+                album_name,
+                year,
+                ss.to_text(),
+                genius_id=_song_body(ss).get("id"),
+            )
         except Exception as exc:
             self._idle()
             self.errorRaised.emit("Error", f"Could not save to catalog:\n{exc}")
@@ -687,9 +707,7 @@ class Controller(QObject):
             )
         except Exception as exc:
             self._idle()
-            self.errorRaised.emit(
-                "Error", f"Failed to save album to catalog:\n{exc}"
-            )
+            self.errorRaised.emit("Error", f"Failed to save album to catalog:\n{exc}")
             return
         self._idle()
         self.statusChanged.emit(
@@ -729,9 +747,7 @@ class Controller(QObject):
         elif kind == "album":
             self._set_busy(True)
             self.statusChanged.emit(f"Updating album: {row['album']}…")
-            self._spawn(
-                self._run_update_album, str(row["artist"]), str(row["album"])
-            )
+            self._spawn(self._run_update_album, str(row["artist"]), str(row["album"]))
         else:
             artist_name = str(row["artist"])
             album_map: dict[str, list] = {}
@@ -771,11 +787,19 @@ class Controller(QObject):
         year = _release_year(album_data) or (existing or {}).get("year", "")
         track = (existing or {}).get("track", 0)
         ss_title = ss.title.strip()
+        lyrics = ss.to_text()
         try:
             # Write the replacement first: a failure then leaves the old entry
             # intact instead of losing the song.
             self.catalog.add(
-                artist, ss_title, album_name, year, ss.to_text(), track=track
+                artist,
+                ss_title,
+                album_name,
+                year,
+                lyrics,
+                track=track,
+                genius_id=_song_body(ss).get("id"),
+                lyrics_updated_at=(existing or {}).get("lyrics_updated_at"),
             )
             # Keys ignore case: a case-only rename already overwrote the old entry.
             if Catalog._key(artist, ss_title, album_name) != Catalog._key(
@@ -787,72 +811,89 @@ class Controller(QObject):
             self.errorRaised.emit("Error", f"Could not save lyrics:\n{exc}")
             return
         self._idle()
-        self.statusChanged.emit(f"Updated: {ss_title}")
+        if existing and existing.get("lyrics") == lyrics:
+            self.statusChanged.emit(f"{ss_title}: no changes")
+        else:
+            self.statusChanged.emit(f"Updated: {ss_title}")
         self._showRequested.emit(artist, ss_title, album_name)
         self._refreshRequested.emit()
 
-    def _run_update_album(self, artist: str, album: str) -> None:
-        try:
-            ss = self.genius.search_album(album, artist)
-        except Exception as exc:
-            self._idle()
-            self.errorRaised.emit("Error", f"Could not fetch album:\n{exc}")
-            return
+    def _sync_album(self, artist: str, album: str):
+        ss = self.genius.search_album(album, artist, fetch_lyrics=False)
         if not ss or not ss.tracks:
-            self._idle()
-            self.statusChanged.emit(f"Album not found: {album}")
-            return
+            return None
         artist_name = _extract_name(getattr(ss, "artist", None), artist)
         album_name = getattr(ss, "name", "").strip() or album
-        year = _release_year(ss)
+        stale = []
+        for num, track in ss.tracks:
+            if self._closing:
+                break
+            body = _song_body(track)
+            stamp = body.get("lyrics_updated_at")
+            existing = self.catalog.get(artist_name, track.title.strip(), album_name)
+            if existing and stamp and existing.get("lyrics_updated_at") == stamp:
+                continue
+            if body.get("lyrics_state") == "complete" and not body.get("instrumental"):
+                track.lyrics = self.genius.lyrics(song_url=body["url"]) or ""
+            if existing and existing.get("lyrics") and not track.lyrics:
+                _log.warning(
+                    "Empty lyrics from Genius, keeping stored: %s / %s",
+                    artist_name,
+                    track.title,
+                )
+                continue
+            stale.append((num, track, existing))
+        entries = _build_track_entries(
+            [(num, track) for num, track, _ in stale],
+            artist_name,
+            album_name,
+            _release_year(ss),
+        )
+        self.catalog.add_many(entries)
+        changed, added = [], []
+        for entry, (_, _, existing) in zip(entries, stale, strict=True):
+            if not existing:
+                added.append(entry["title"])
+            elif existing.get("lyrics") != entry["lyrics"]:
+                changed.append(entry["title"])
+        if changed:
+            _log.info("Lyrics changed in %s: %s", album_name, ", ".join(changed))
+        return album_name, changed, added
+
+    def _run_update_album(self, artist: str, album: str) -> None:
         try:
-            entries = _build_track_entries(ss.tracks, artist_name, album_name, year)
-            self.catalog.add_many(entries)
+            result = self._sync_album(artist, album)
         except Exception as exc:
             self._idle()
             self.errorRaised.emit("Error", f"Could not update album:\n{exc}")
             return
         self._idle()
-        self.statusChanged.emit(
-            f"Updated album: {album_name} ({len(ss.tracks)} tracks)"
-        )
+        if result is None:
+            self.statusChanged.emit(f"Album not found: {album}")
+            return
+        self.statusChanged.emit(_sync_summary(*result))
         self._refreshRequested.emit()
 
     def _run_update_artist(self, artist: str, album_map: dict) -> None:
-        updated = failed = 0
+        changed: list[str] = []
+        added: list[str] = []
+        failed = 0
         for album_name, songs in album_map.items():
             if self._closing:
                 break
-            self.statusChanged.emit(
-                f"Updating: {artist} — {album_name or 'singles'}…"
-            )
+            self.statusChanged.emit(f"Updating: {artist} — {album_name or 'singles'}…")
             if album_name.lower() not in _PSEUDO_ALBUMS:
                 try:
-                    ss = self.genius.search_album(album_name, artist)
+                    result = self._sync_album(artist, album_name)
                 except Exception as exc:
                     _log.warning(
-                        "Album fetch failed for %s / %s: %s", artist, album_name, exc
+                        "Album update failed for %s / %s: %s", artist, album_name, exc
                     )
-                    ss = None
-                if ss and ss.tracks:
-                    name = _extract_name(getattr(ss, "artist", None), artist)
-                    alb = getattr(ss, "name", "").strip() or album_name
-                    try:
-                        self.catalog.add_many(
-                            _build_track_entries(
-                                ss.tracks, name, alb, _release_year(ss)
-                            )
-                        )
-                    except Exception as exc:
-                        _log.warning(
-                            "Album update failed for %s / %s: %s",
-                            artist,
-                            album_name,
-                            exc,
-                        )
-                        failed += len(ss.tracks)
-                        continue
-                    updated += len(ss.tracks)
+                    failed += len(songs)
+                    continue
+                if result is not None:
+                    changed += result[1]
+                    added += result[2]
                     self._refreshRequested.emit()
                     continue
             # Singles and albums Genius has no page for fall back to per-song
@@ -885,6 +926,9 @@ class Controller(QObject):
                     song_artist, title, album_name
                 ):
                     title_changes.append((song_artist, title, album_name))
+                lyrics = ss.to_text()
+                if (existing or {}).get("lyrics") != lyrics:
+                    changed.append(ss_title)
                 song_entries.append(
                     {
                         "artist": song_artist,
@@ -892,11 +936,12 @@ class Controller(QObject):
                         "album": new_album,
                         "year": _release_year(album_data)
                         or (existing or {}).get("year", ""),
-                        "lyrics": ss.to_text(),
+                        "lyrics": lyrics,
                         "track": (existing or {}).get("track", 0),
+                        "genius_id": _song_body(ss).get("id"),
+                        "lyrics_updated_at": (existing or {}).get("lyrics_updated_at"),
                     }
                 )
-                updated += 1
             if song_entries:
                 self.catalog.add_many(song_entries)
             if title_changes:
@@ -904,9 +949,9 @@ class Controller(QObject):
             if song_entries or title_changes:
                 self._refreshRequested.emit()
         self._idle()
-        message = f"Updated {updated} songs" + (
-            f", {failed} failed" if failed else ""
-        )
+        message = _sync_summary(artist, changed, added)
+        if failed:
+            message += f", {failed} failed"
         self.statusChanged.emit(message)
         self._refreshRequested.emit()
 
@@ -939,9 +984,7 @@ class Controller(QObject):
             if key in existing:
                 skipped += 1
                 continue
-            self.statusChanged.emit(
-                f"[{i}/{len(albums)}] Importing: {album_name}…"
-            )
+            self.statusChanged.emit(f"[{i}/{len(albums)}] Importing: {album_name}…")
             try:
                 ss = self.genius.search_album(album_name, artist_name)
             except Exception as exc:
