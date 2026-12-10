@@ -41,7 +41,62 @@ Window {
         Controller.start();
     }
 
-    onClosing: {
+    property string editBaseline: ""
+    property var pendingConfirm: null
+    property var pendingLeave: null
+
+    function confirm(title, text, action) {
+        confirmDialog.title = title;
+        confirmDialog.text = text;
+        root.pendingConfirm = action;
+        confirmDialog.open();
+    }
+
+    function dirty() {
+        return root.editing && lyrics.text !== root.editBaseline;
+    }
+
+    function leaveEdit(action) {
+        if (!root.dirty()) {
+            action();
+            return;
+        }
+        root.pendingLeave = action;
+        unsavedDialog.open();
+    }
+
+    function requestUpdate(index) {
+        root.leaveEdit(() => {
+            var prompt = Controller.update_prompt(index);
+            if (prompt === "")
+                Controller.update_selected(index);
+            else
+                root.confirm("Update", prompt, () => Controller.update_selected(index));
+        });
+    }
+
+    function searchSong() {
+        root.leaveEdit(() => Controller.search_song(artistField.text, songField.text));
+    }
+
+    function searchAlbum() {
+        root.leaveEdit(() => Controller.search_album(artistField.text, albumField.text));
+    }
+
+    function selectRow(index) {
+        root.leaveEdit(() => {
+            root.currentIndex = index;
+            Controller.click(index);
+            tree.positionViewAtIndex(index, ListView.Contain);
+        });
+    }
+
+    onClosing: close => {
+        if (root.dirty()) {
+            close.accepted = false;
+            root.leaveEdit(() => root.close());
+            return;
+        }
         WindowState.save_geometry(root.width, root.height, root.x, root.y);
         WindowState.save_sash(root.sashPos);
     }
@@ -77,6 +132,8 @@ Window {
             if (on) {
                 lyrics.textFormat = TextEdit.PlainText;
                 lyrics.text = root.song.lyrics;
+                // TextEdit normalizes some characters, so compare with what it shows.
+                root.editBaseline = lyrics.text;
                 lyrics.forceActiveFocus();
             }
         }
@@ -103,10 +160,24 @@ Window {
     MessageDialog {
         id: confirmDialog
 
-        title: "Remove"
         buttons: MessageDialog.Yes | MessageDialog.No
-        onAccepted: {
-            Controller.remove_confirmed();
+        onAccepted: root.pendingConfirm()
+    }
+
+    MessageDialog {
+        id: unsavedDialog
+
+        title: "Unsaved changes"
+        text: "Save your changes to these lyrics?"
+        buttons: MessageDialog.Save | MessageDialog.Discard | MessageDialog.Cancel
+        onButtonClicked: button => {
+            if (button === MessageDialog.Save)
+                Controller.save_edit(lyrics.text);
+            else if (button === MessageDialog.Discard)
+                Controller.cancel_edit();
+            // A failed save leaves the editor open, so stay on the song.
+            if (button !== MessageDialog.Cancel && !root.editing)
+                Qt.callLater(root.pendingLeave);
         }
     }
 
@@ -226,7 +297,7 @@ Window {
                     id: artistField
 
                     width: parent.width - 49
-                    onAccepted: Controller.search_song(artistField.text, songField.text)
+                    onAccepted: root.searchSong()
                 }
             }
 
@@ -246,7 +317,7 @@ Window {
                     id: songField
 
                     width: parent.width - 49
-                    onAccepted: Controller.search_song(artistField.text, songField.text)
+                    onAccepted: root.searchSong()
                 }
             }
 
@@ -266,7 +337,7 @@ Window {
                     id: albumField
 
                     width: parent.width - 49
-                    onAccepted: Controller.search_album(artistField.text, albumField.text)
+                    onAccepted: root.searchAlbum()
                 }
             }
 
@@ -283,19 +354,19 @@ Window {
                     width: (parent.width - 8) / 3
                     label: "Song"
                     primary: true
-                    onActivated: Controller.search_song(artistField.text, songField.text)
+                    onActivated: root.searchSong()
                 }
 
                 FlatButton {
                     width: (parent.width - 8) / 3
                     label: "Album"
-                    onActivated: Controller.search_album(artistField.text, albumField.text)
+                    onActivated: root.searchAlbum()
                 }
 
                 FlatButton {
                     width: (parent.width - 8) / 3
                     label: "Artist"
-                    onActivated: Controller.search_artist(artistField.text)
+                    onActivated: root.leaveEdit(() => Controller.search_artist(artistField.text))
                 }
             }
         }
@@ -387,9 +458,7 @@ Window {
                         return;
                     var step = event.key === Qt.Key_Down ? 1 : -1;
                     var next = Math.max(0, Math.min(tree.count - 1, root.currentIndex + step));
-                    root.currentIndex = next;
-                    Controller.click(next);
-                    tree.positionViewAtIndex(next, ListView.Contain);
+                    root.selectRow(next);
                     event.accepted = true;
                 } else if (event.key === Qt.Key_Right) {
                     Controller.expand(root.currentIndex);
@@ -442,13 +511,15 @@ Window {
                     anchors.fill: parent
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
                     onClicked: mouse => {
-                        root.currentIndex = node.index;
                         tree.forceActiveFocus();
                         if (mouse.button === Qt.RightButton) {
+                            root.currentIndex = node.index;
                             var point = mapToItem(contextMenu, mouse.x, mouse.y);
                             contextMenu.popup(point.x, point.y, root.menuItems(node.kind));
+                        } else if (node.kind === "song") {
+                            root.selectRow(node.index);
                         } else {
-                            Controller.click(node.index);
+                            root.currentIndex = node.index;
                         }
                     }
                     onDoubleClicked: Controller.toggle(node.index)
@@ -596,8 +667,10 @@ Window {
                     primary: root.editing
                     enabled: !root.song.empty && !root.busy
                     onActivated: {
-                        if (root.editing)
+                        if (root.dirty())
                             Controller.save_edit(lyrics.text);
+                        else if (root.editing)
+                            Controller.cancel_edit();
                         else
                             Controller.start_edit();
                     }
@@ -612,7 +685,7 @@ Window {
                 FlatButton {
                     label: "Update"
                     enabled: root.geniusOk && !root.busy && root.currentIndex >= 0
-                    onActivated: Controller.update_selected(root.currentIndex)
+                    onActivated: root.requestUpdate(root.currentIndex)
                 }
 
                 FlatButton {
@@ -703,13 +776,14 @@ Window {
 
         onTriggered: action => {
             if (action === "update")
-                Controller.update_selected(root.currentIndex);
+                root.requestUpdate(root.currentIndex);
             else if (action === "remove") {
-                var prompt = Controller.remove_prompt(root.currentIndex);
-                if (prompt !== "") {
-                    confirmDialog.text = prompt;
-                    confirmDialog.open();
-                }
+                var index = root.currentIndex;
+                root.leaveEdit(() => {
+                    var prompt = Controller.remove_prompt(index);
+                    if (prompt !== "")
+                        root.confirm("Remove", prompt, () => Controller.remove_confirmed());
+                });
             }
         }
     }

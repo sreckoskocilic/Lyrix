@@ -25,7 +25,7 @@ def _is_studio(rg: dict) -> bool:
 
 
 def _get_json(
-    url: str, user_agent: str, timeout: int = 20, retries: int = 2, backoff: float = 1.0
+    url: str, user_agent: str, timeout: int = 20, retries: int = 4, backoff: float = 2.0
 ) -> dict:
     req = urllib.request.Request(url, headers={"User-Agent": user_agent})
     last_exc: Exception | None = None

@@ -195,6 +195,7 @@ class Catalog:
         track: int = 0,
         genius_id: int | None = None,
         lyrics_updated_at: int | None = None,
+        edited: bool = False,
     ):
         with self._lock:
             key = self._key(artist, title, album)
@@ -213,6 +214,7 @@ class Catalog:
                 "genius_id": genius_id or existing.get("genius_id"),
                 "lyrics_updated_at": lyrics_updated_at
                 or existing.get("lyrics_updated_at"),
+                "edited": edited,
             }
             if is_new:
                 parts = key.split("\t")
@@ -243,6 +245,7 @@ class Catalog:
                     "genius_id": e.get("genius_id") or existing.get("genius_id"),
                     "lyrics_updated_at": e.get("lyrics_updated_at")
                     or existing.get("lyrics_updated_at"),
+                    "edited": e.get("edited", False),
                 }
                 if is_new:
                     parts = key.split("\t")
