@@ -3,9 +3,11 @@ from types import SimpleNamespace
 from unittest import mock
 
 import pytest
+from PySide6.QtCore import QUrl
 from PySide6.QtGui import QGuiApplication
 
 from lyrix import discovery
+from lyrix.catalog import Catalog
 from lyrix.ui import state
 from lyrix.ui.controller import Controller, _norm, _pick_album
 from lyrix.ui.models import CatalogModel
@@ -240,3 +242,86 @@ def test_names_match_across_spellings():
     assert _pick_album(hits, "Band", "Alb", exact=True) is hits[1]
     assert _pick_album(hits, "Band", "Nope", exact=False) is None
     assert _pick_album(hits, "Band", "al", exact=False) is hits[0]
+
+
+def show_all(ctl):
+    ctl._expanded = {e["artist"].lower() for e in ctl.catalog.all_entries()}
+    ctl._expanded_albums = {
+        (e["artist"].lower(), e["album"].lower()) for e in ctl.catalog.all_entries()
+    }
+    ctl.refresh()
+
+
+def row_of(ctl, kind, name):
+    return next(
+        i
+        for i, row in enumerate(ctl._model._rows)
+        if (row["kind"], row["name"]) == (kind, name)
+    )
+
+
+@pytest.mark.parametrize(
+    ("kind", "name", "left"),
+    [
+        ("song", "One", {"Two", "Three", "Four"}),
+        ("album", "Alb", {"Three", "Four"}),
+        ("artist", "Band", {"Four"}),
+    ],
+)
+def test_remove_deletes_only_what_was_confirmed(ctl, tmp_path, kind, name, left):
+    ctl.catalog.add("Band", "One", "Alb", "", "l")
+    ctl.catalog.add("Band", "Two", "Alb", "", "l")
+    ctl.catalog.add("Band", "Three", "Other", "", "l")
+    ctl.catalog.add("Else", "Four", "Alb", "", "l")
+    show_all(ctl)
+    assert ctl.remove_prompt(row_of(ctl, kind, name)).startswith("Remove")
+    assert len(ctl.catalog) == 4
+    ctl.remove_confirmed()
+    on_disk = Catalog(tmp_path / "catalog.json").all_entries()
+    assert {e["title"] for e in on_disk} == left
+
+
+def test_filter_opens_matches_and_hides_the_rest(ctl):
+    ctl.catalog.add("Band", "Needle", "Alb", "", "l")
+    ctl.catalog.add("Else", "Hay", "Stack", "", "l")
+    ctl.set_filter(" NEEDLE ")
+    assert [row["name"] for row in ctl._model._rows] == ["Band", "Alb", "Needle"]
+    ctl.set_filter("")
+    assert [row["name"] for row in ctl._model._rows] == ["Band", "Else"]
+
+
+def test_save_lyrics_writes_the_shown_song(ctl, tmp_path):
+    ctl.catalog.add("Band", "S", "Alb", "", "čšž words")
+    show_all(ctl)
+    ctl.click(row_of(ctl, "song", "S"))
+    target = tmp_path / "S.txt"
+    ctl.save_lyrics_to(QUrl.fromLocalFile(str(target)).toString())
+    assert target.read_text(encoding="utf-8") == "čšž words"
+
+
+def test_selection_and_font_size_survive_restart(ctl, tmp_path):
+    ctl.catalog.add("Band", "S", "Alb", "", "words")
+    show_all(ctl)
+    ctl.click(row_of(ctl, "song", "S"))
+    size = ctl.change_lyrics_size(2)
+    ctl.shutdown()
+    again = Controller(CatalogModel(), tmp_path / "catalog.json")
+    shown = []
+    again.songLoaded.connect(shown.append)
+    again.start()
+    assert shown[-1]["title"] == "S"
+    assert again.change_lyrics_size(0) == size
+
+
+def test_unchanged_lyrics_are_not_downloaded_again(ctl):
+    ctl.catalog.add("Band", "Same", "Alb", "", "old", lyrics_updated_at=5)
+    ctl.catalog.add("Band", "Newer", "Alb", "", "old", lyrics_updated_at=5)
+    ctl.genius.add_album(
+        1,
+        "Alb",
+        [FakeSong("Same", lyrics_updated_at=5), FakeSong("Newer", lyrics_updated_at=6)],
+    )
+    with mock.patch.object(ctl.genius, "lyrics", return_value="new") as fetch:
+        ctl._run_update_album("Band", "Alb")
+    fetch.assert_called_once_with(song_url="Newer")
+    assert ctl.statuses[-1] == "Alb: 1 changed (Newer)"

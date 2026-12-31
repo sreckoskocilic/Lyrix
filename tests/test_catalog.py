@@ -96,6 +96,7 @@ class CatalogTests(unittest.TestCase):
             cat_path.write_text("{bad json")
             cat = Catalog(cat_path)
             self.assertEqual(len(cat), 0)
+            self.assertEqual(cat_path.with_suffix(".corrupt").read_text(), "{bad json")
 
     def test_load_reads_existing_entries(self):
         with TemporaryDirectory() as tmp:
@@ -146,11 +147,15 @@ class CatalogTests(unittest.TestCase):
             cat = Catalog(cat_path)
             cat.add("A", "Song", "Album", "", "lyrics")
 
+            before = cat_path.read_text()
+
             with (
-                patch.object(Path, "open", side_effect=OSError("boom")),
+                patch.object(Path, "replace", side_effect=OSError("boom")),
                 self.assertRaises(OSError),
             ):
                 cat._save()
+            self.assertEqual(cat_path.read_text(), before)
+            self.assertFalse(cat_path.with_suffix(".tmp").exists())
 
     def test_remove_album_removes_every_track(self):
         with TemporaryDirectory() as tmp:
@@ -418,8 +423,7 @@ class CatalogTests(unittest.TestCase):
                 [("Suffocation", "Infecting the Crypts", "Human Waste")]
             )
             self.assertEqual(removed, 1)
-            self.assertEqual(len(cat), 1)
-            # Effigy entry must still exist
+            self.assertEqual(len(Catalog(Path(tmp) / "catalog.json")), 1)
             entry = cat.get(
                 "Suffocation", "Infecting the Crypts", "Effigy of the Forgotten"
             )

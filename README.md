@@ -41,7 +41,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-100% coverage on core code (catalog, discovery). Search, import and update logic is tested against a fake Genius client but not counted in coverage; the QML UI is tested by hand.
+100% coverage on core code (catalog, discovery). Search, import and update logic is tested against a fake Genius client but not counted in coverage; one test opens the real window, the rest of the QML UI is tested by hand.
 
 ## Data
 
