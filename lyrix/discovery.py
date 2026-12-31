@@ -7,7 +7,7 @@ import urllib.request
 
 _log = logging.getLogger(__name__)
 
-__version__ = "1.6.0"
+__version__ = "1.7.0"
 _DEFAULT_UA = f"Lyrix/{__version__} ( https://github.com/sreckoskocilic/Lyrix )"
 _MB_BASE = "https://musicbrainz.org/ws/2"
 _PAGE = 100

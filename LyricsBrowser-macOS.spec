@@ -1,25 +1,20 @@
 # -*- mode: python ; coding: utf-8 -*-
-# Build on macOS:
-#   pip install pyinstaller PySide6 lyricsgenius python-dotenv
-#   pyinstaller LyricsBrowser-macOS.spec
-#
-# To code-sign (optional, required for Gatekeeper without quarantine):
-#   Set CODESIGN_IDENTITY to your "Developer ID Application: ..." identity,
-#   or leave None to skip signing (app will need to be approved via System Settings
-#   > Privacy & Security the first time it's opened).
-#
-# Produces:  dist/LyricsBrowser.app
-
 import os
+import re
+from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 CODESIGN_IDENTITY = None  # e.g. "Developer ID Application: Jane Doe (XXXXXXXXXX)"
 
+VERSION = re.search(
+    r'^__version__ = "(.+)"',
+    Path(SPECPATH, "lyrix", "discovery.py").read_text(encoding="utf-8"),
+    re.MULTILINE,
+).group(1)
+
 icon_file = "LyricsBrowser.icns"
 
-# The QML files and the vendored Roboto Mono faces are read at runtime from
-# lyrix/ui; theme.package_dir() resolves them under sys._MEIPASS in the bundle.
 datas = [
     ("lyrix/ui/qml", "lyrix/ui/qml"),
     ("lyrix/ui/fonts", "lyrix/ui/fonts"),
@@ -32,8 +27,6 @@ if os.path.exists(icon_file):
 lg_d, lg_b, lg_h = collect_all("lyricsgenius")
 dot_d, dot_b, dot_h = collect_all("dotenv")
 
-# PySide6's hook brings the Qt libraries, plugins and QML modules for the imported
-# PySide6 submodules.
 a = Analysis(
     ["run.py"],
     pathex=["."],
@@ -44,8 +37,6 @@ a = Analysis(
     hooksconfig={},
     runtime_hooks=[],
     excludes=[
-        # Qt subsystems Lyrix does not import. Each one drags in tens of megabytes of
-        # frameworks, and PySide6's hook only skips what nothing imports.
         "PySide6.QtWebEngineCore",
         "PySide6.QtWebEngineQuick",
         "PySide6.QtWebEngineWidgets",
@@ -68,7 +59,6 @@ a = Analysis(
         "PySide6.QtSerialPort",
         "PySide6.QtSql",
         "PySide6.QtTest",
-        # toolkits and packages Lyrix no longer uses; keeps a dirty venv from leaking in
         "tkinter",
         "ttkbootstrap",
         "pyglet",
@@ -85,9 +75,7 @@ a = Analysis(
     noarchive=False,
     optimize=1,
 )
-# The PySide6 hook collects Qt wholesale: QtWebEngineCore alone is 217 MB, and nothing in
-# Lyrix imports it. `excludes` only drops the Python wrapper modules, not the frameworks,
-# the QML modules or the resources behind them, so filter the collected files by name.
+# `excludes` drops only the Python wrappers, not the Qt frameworks behind them.
 QT_DROP = (
     "QtWebEngine",
     "QtPdf",
@@ -165,7 +153,7 @@ app = BUNDLE(
     info_plist={
         "CFBundleName": "LyricsBrowser",
         "CFBundleDisplayName": "Lyrics Browser",
-        "CFBundleShortVersionString": "1.6.0",
+        "CFBundleShortVersionString": VERSION,
         "CFBundleVersion": "1",
         "NSHighResolutionCapable": True,
         "NSRequiresAquaSystemAppearance": False,  # allows dark mode
