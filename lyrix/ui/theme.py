@@ -50,8 +50,10 @@ METRICS: Final[dict[str, float]] = {
     "sidebar": 360,
     "windowWidth": 1020,
     "windowHeight": 680,
-    "minWidth": 900,
-    "minHeight": 540,
+    "minWidth": 500,
+    "minHeight": 360,
+    "minSidebar": 180,
+    "minViewer": 310,
 }
 
 LYRICS_SIZE_MIN: Final[int] = 6

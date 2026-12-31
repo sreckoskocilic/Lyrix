@@ -19,6 +19,10 @@ Window {
     property int currentIndex: -1
     property real sashPos: Metrics.sidebar
 
+    function clampSash(position) {
+        return Math.max(Metrics.minSidebar, Math.min(root.width - sash.width - Metrics.minViewer, position));
+    }
+
     width: Metrics.windowWidth
     height: Metrics.windowHeight
     minimumWidth: Metrics.minWidth
@@ -267,7 +271,7 @@ Window {
         anchors.top: topbar.bottom
         anchors.bottom: statusbar.top
         anchors.left: parent.left
-        width: root.sashPos
+        width: root.clampSash(root.sashPos)
         color: Theme.panel
 
         Column {
@@ -607,11 +611,11 @@ Window {
             cursorShape: Qt.SplitHCursor
             onPressed: mouse => {
                 grabX = mapToItem(null, mouse.x, 0).x;
-                grabPos = root.sashPos;
+                grabPos = sidebar.width;
             }
             onPositionChanged: mouse => {
                 var delta = mapToItem(null, mouse.x, 0).x - grabX;
-                root.sashPos = Math.max(240, Math.min(root.width - 380, grabPos + delta));
+                root.sashPos = root.clampSash(grabPos + delta);
             }
             onReleased: WindowState.save_sash(root.sashPos)
         }
@@ -646,7 +650,10 @@ Window {
             Text {
                 anchors.left: parent.left
                 anchors.leftMargin: 15
+                anchors.right: actions.left
+                anchors.rightMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
+                elide: Text.ElideRight
                 text: root.song.title
                 color: Theme.accent
                 font.family: FontFamily
