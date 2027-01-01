@@ -1063,20 +1063,21 @@ class Controller(QObject):
 
     # ── Artist import ─────────────────────────────────────────────────────────
 
-    def _find_artist(self, artist: str) -> dict | None:
-        response = self.genius.search_all(artist)
+    def _find_artist(self, artist: str) -> tuple[dict | None, list[str]]:
+        """Best match, plus the other artists Genius lists under the same name."""
+        response = self.genius.search(artist, per_page=20, type_="artist")
         hits = [
-            hit["result"]
-            for section in response["sections"]
-            for hit in section["hits"]
-            if hit["index"] == "artist"
+            hit["result"] for section in response["sections"] for hit in section["hits"]
         ]
-        want = _norm_artist(artist)
-        exact = (h for h in hits if _norm_artist(h["name"]) == want)
-        return next(exact, hits[0] if hits else None)
+        same = [h for h in hits if _norm_artist(h["name"]) == _norm_artist(artist)]
+        found = next(iter(same or hits), None)
+        # Genius tells namesakes apart by a suffix, e.g. "Martyr (QC)".
+        if _PARENTHETICAL.search(artist):
+            found = next((h for h in same if _norm(h["name"]) == _norm(artist)), found)
+        return found, [h["name"].strip() for h in same if h is not found]
 
     def _run_list_albums(self, artist: str) -> None:
-        found = self._find_artist(artist)
+        found, namesakes = self._find_artist(artist)
         if found is None:
             self.statusChanged.emit(f"Artist not found: {artist}")
             return
@@ -1110,7 +1111,10 @@ class Controller(QObject):
         releases = _drop_editions(
             sorted(albums.values(), key=lambda a: a["year"] or "9999")
         )
-        self.statusChanged.emit(f"{artist_name}: {len(releases)} releases found")
+        message = f"{artist_name}: {len(releases)} releases found"
+        if namesakes:
+            message += f". Same name: {', '.join(namesakes)}"
+        self.statusChanged.emit(message)
         self.albumsFound.emit(artist_name, releases)
 
     @Slot(str, "QVariantList")

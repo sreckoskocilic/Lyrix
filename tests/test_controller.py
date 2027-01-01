@@ -45,8 +45,12 @@ class FakeGenius:
             {"index": "album", "result": {"id": i, "name": a.name, "artist": a.artist}}
             for i, a in self.albums.items()
         ]
-        hits += [{"index": "artist", "result": a} for a in self.artists]
         return {"sections": [{"hits": hits}]}
+
+    def search(self, _term, per_page, type_):
+        assert type_ == "artist"
+        hits = [{"index": "artist", "result": a} for a in self.artists]
+        return {"sections": [{"hits": hits[:per_page]}]}
 
     def artist_albums(self, artist_id, per_page, page):
         assert artist_id == 9
@@ -144,6 +148,19 @@ def test_editions_are_hidden_only_when_the_album_is_still_listed():
     albums = [choice(i, name) for i, name in enumerate(names)]
     albums.append(choice(8, "Load (Japanese Edition)", kind="ep"))
     assert [a["id"] for a in _drop_editions(albums)] == [1, 2, 4, 5, 6, 7, 8]
+
+
+def test_artist_search_handles_namesakes(ctl):
+    names = ["Martyr Defiled", "Martyr (QC)", "Martyr (FRA)", "martyr"]
+    ctl.genius.artists = [{"id": i, "name": n} for i, n in enumerate(names)]
+
+    def find(text):
+        found, others = ctl._find_artist(text)
+        return found["name"], others
+
+    assert find("martyr") == ("Martyr (QC)", ["Martyr (FRA)", "martyr"])
+    assert find("martyr (fra)") == ("Martyr (FRA)", ["Martyr (QC)", "martyr"])
+    assert find("martyr defild") == ("Martyr Defiled", [])
 
 
 def test_artist_search_reports_when_nothing_is_found(ctl):
