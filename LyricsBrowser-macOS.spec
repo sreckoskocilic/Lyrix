@@ -9,7 +9,7 @@ CODESIGN_IDENTITY = None  # e.g. "Developer ID Application: Jane Doe (XXXXXXXXXX
 
 VERSION = re.search(
     r'^__version__ = "(.+)"',
-    Path(SPECPATH, "lyrix", "discovery.py").read_text(encoding="utf-8"),
+    Path(SPECPATH, "lyrix", "__init__.py").read_text(encoding="utf-8"),
     re.MULTILINE,
 ).group(1)
 

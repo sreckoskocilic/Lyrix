@@ -13,7 +13,6 @@ import os
 import re
 import threading
 import unicodedata
-import urllib.error
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,7 +20,6 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QUrl, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 
-from .. import discovery
 from ..catalog import (
     _SORT_LAST,
     CATALOG_PATH,
@@ -44,6 +42,7 @@ _log = logging.getLogger(__name__)
 
 # Album names that stand for "not on an album" and must never be searched as one.
 _PSEUDO_ALBUMS = {"", SONGS_CATEGORY.lower()}
+_LISTED_TYPES = {"album", "ep"}
 _FUZZY_THRESHOLD = 0.6
 _FUZZY_MIN_QUERY = 3
 _PARENTHETICAL = re.compile(r"\s*\([^)]*\)")
@@ -62,7 +61,6 @@ def _fuzzy_match(query: str, text: str) -> bool:
 
 
 def _norm(text: str) -> str:
-    """Fold case, accents and punctuation: MusicBrainz and Genius spell names differently."""
     folded = unicodedata.normalize("NFKD", text.replace("&", " and ")).casefold()
     return "".join(c for c in folded if c.isalnum()) or text.lower().strip()
 
@@ -94,6 +92,23 @@ def _pick_album(
         if want in name or _fuzzy_match(want, name):
             return hit
     return None
+
+
+def _drop_editions(albums: list[dict]) -> list[dict]:
+    """Hide deluxe, remastered and similar versions of an album already listed."""
+
+    def base(album: dict) -> tuple[str, str]:
+        return album["type"], _norm(_EDITION.sub("", album["name"]))
+
+    seen = {base(a) for a in albums if not _EDITION.search(a["name"])}
+    kept = []
+    for album in albums:
+        if _EDITION.search(album["name"]):
+            if base(album) in seen:
+                continue
+            seen.add(base(album))
+        kept.append(album)
+    return kept
 
 
 def _is_section(line: str) -> bool:
@@ -183,6 +198,7 @@ class Controller(QObject):
     geniusReady = Signal(bool)
     currentIndexChanged = Signal(int, bool)
     editingChanged = Signal(bool)
+    albumsFound = Signal(str, list)
 
     _refreshRequested = Signal()
     _showRequested = Signal(str, str, str)
@@ -762,8 +778,8 @@ class Controller(QObject):
             self.errorRaised.emit("Error", "Artist is required!")
             return
         self._set_busy(True)
-        self.statusChanged.emit(f"Searching releases for: {artist}…")
-        self._spawn(self._run_import_albums, artist)
+        self.statusChanged.emit(f"Finding albums for: {artist}…")
+        self._spawn(self._run_list_albums, artist)
 
     # ── Update ────────────────────────────────────────────────────────────────
 
@@ -1045,71 +1061,92 @@ class Controller(QObject):
         self.statusChanged.emit(total.summary(artist))
         self._refreshRequested.emit()
 
-    # ── Artist import (MusicBrainz + Genius) ──────────────────────────────────
+    # ── Artist import ─────────────────────────────────────────────────────────
 
-    def _run_import_albums(self, artist: str) -> None:
-        """Discover studio albums via MusicBrainz, import each via Genius."""
-        self.statusChanged.emit(f"Finding studio albums for: {artist}…")
-        try:
-            artist_name, albums = discovery.studio_albums(
-                artist, is_cancelled=lambda: self._closing
-            )
-        except urllib.error.HTTPError as exc:
-            if exc.code != 503:
-                raise
-            self.errorRaised.emit(
-                "MusicBrainz",
-                "MusicBrainz is busy right now. Try again in a few minutes.",
-            )
-            self.statusChanged.emit("")
-            return
-        if not albums:
-            self.statusChanged.emit(f"No studio albums found for: {artist_name}")
-            return
+    def _find_artist(self, artist: str) -> dict | None:
+        response = self.genius.search_all(artist)
+        hits = [
+            hit["result"]
+            for section in response["sections"]
+            for hit in section["hits"]
+            if hit["index"] == "artist"
+        ]
+        want = _norm_artist(artist)
+        exact = (h for h in hits if _norm_artist(h["name"]) == want)
+        return next(exact, hits[0] if hits else None)
 
-        existing = {
+    def _run_list_albums(self, artist: str) -> None:
+        found = self._find_artist(artist)
+        if found is None:
+            self.statusChanged.emit(f"Artist not found: {artist}")
+            return
+        artist_name = found["name"].strip()
+        stored = {
             (_norm_artist(a), _norm(alb))
             for a, alb in self.catalog.all_artist_album_pairs()
         }
-        _log.info("Discovered %d studio albums for %s", len(albums), artist_name)
-        added = skipped = missing = 0
-        failed: list[str] = []
+        albums: dict[int, dict] = {}
+        page = 1
+        while page and not self._closing:
+            data = self.genius.artist_albums(found["id"], per_page=50, page=page)
+            for album in data["albums"]:
+                if album.get("album_type") not in _LISTED_TYPES:
+                    continue
+                name = album["name"].strip()
+                released = album.get("release_date_components") or {}
+                albums[album["id"]] = {
+                    "id": album["id"],
+                    "type": album["album_type"],
+                    "name": name,
+                    "year": str(released.get("year") or ""),
+                    "stored": (_norm_artist(artist_name), _norm(name)) in stored,
+                }
+            page = data.get("next_page")
+        if self._closing:
+            return
+        if not albums:
+            self.statusChanged.emit(f"No albums or EPs found for: {artist_name}")
+            return
+        releases = _drop_editions(
+            sorted(albums.values(), key=lambda a: a["year"] or "9999")
+        )
+        self.statusChanged.emit(f"{artist_name}: {len(releases)} releases found")
+        self.albumsFound.emit(artist_name, releases)
+
+    @Slot(str, "QVariantList")
+    def import_albums(self, artist: str, albums: list[dict]) -> None:
+        if self._busy or not albums or not self._require_genius():
+            return
+        self._set_busy(True)
+        self._spawn(self._run_import_albums, artist, albums)
+
+    def _run_import_albums(self, artist: str, albums: list[dict]) -> None:
+        total = _SyncResult()
+        unavailable = 0
         for i, album in enumerate(albums, 1):
             if self._closing:
                 break
-            album_name = album["title"]
-            key = (_norm_artist(artist_name), _norm(album_name))
-            if key in existing:
-                skipped += 1
-                continue
-            self.statusChanged.emit(f"[{i}/{len(albums)}] Importing: {album_name}…")
+            name = album["name"]
+            self.statusChanged.emit(f"[{i}/{len(albums)}] Importing: {name}…")
             try:
-                ss = self._find_album(artist_name, album_name, exact=True)
-                if ss is None:
-                    missing += 1
+                ss = self.genius.search_album(
+                    album_id=int(album["id"]), fetch_lyrics=False
+                )
+                if not ss or not ss.tracks:
+                    unavailable += 1
                     continue
                 result = self._sync_album(
-                    ss, artist_name, album_name, album.get("year") or ""
+                    ss, *self._stored_names(artist, name), album["year"]
                 )
             except Exception as exc:
-                _log.warning(
-                    "Album fetch failed for %s / %s: %s", artist_name, album_name, exc
-                )
-                missing += 1
+                _log.warning("Album import failed for %s / %s: %s", artist, name, exc)
+                unavailable += 1
                 continue
-            failed += result.failed
-            if result.added:
-                added += len(result.added)
-                existing.add(key)
-                self._refreshRequested.emit()
-
-        message = f"Imported {added} songs"
-        if skipped:
-            message += f", {skipped} albums skipped"
-        if missing:
-            message += f", {missing} albums not found"
-        if failed:
-            message += f", {len(failed)} songs failed"
+            total.extend(result)
+            self._refreshRequested.emit()
+        message = total.summary(artist)
+        if unavailable:
+            message += f", {unavailable} albums could not be imported"
         self.statusChanged.emit(message)
         self._refreshRequested.emit()
 

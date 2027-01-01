@@ -8,7 +8,7 @@ Desktop lyrics manager. Pulls lyrics from the [Genius API](https://genius.com/ap
 
 ## What it does
 
-The full catalog in one window: tree by artist, album, song. Search Genius for a song, an album, or a whole discography; re-fetch stale lyrics; edit inline (batch updates never overwrite your edits); filter by name; delete.
+The full catalog in one window: tree by artist, album, song. Search Genius for a song, an album, or an artist's albums and EPs, picked from a list; re-fetch stale lyrics; edit inline (batch updates never overwrite your edits); filter by name; delete.
 
 Shortcuts: Cmd+F (filter), Cmd+/- (lyrics font size), Esc (clear filter or cancel edit). Typing anywhere in the tree jumps to the filter.
 
@@ -41,7 +41,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-100% coverage on core code (catalog, discovery). Search, import and update logic is tested against a fake Genius client but not counted in coverage; one test opens the real window, the rest of the QML UI is tested by hand.
+100% coverage on core code (the catalog). Search, import and update logic is tested against a fake Genius client but not counted in coverage; one test opens the real window, the rest of the QML UI is tested by hand.
 
 ## Data
 

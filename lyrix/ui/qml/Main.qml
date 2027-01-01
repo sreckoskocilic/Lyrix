@@ -148,6 +148,10 @@ Window {
             lyrics.text = payload.html;
         }
 
+        function onAlbumsFound(artist, albums) {
+            albumPicker.open(artist, albums);
+        }
+
         function onErrorRaised(title, message) {
             errorDialog.title = title;
             errorDialog.text = message;
@@ -196,6 +200,7 @@ Window {
 
     Shortcut {
         sequence: "Ctrl+F"
+        enabled: !albumPicker.visible
         onActivated: filterField.input.forceActiveFocus()
     }
 
@@ -212,7 +217,9 @@ Window {
     Shortcut {
         sequence: "Escape"
         onActivated: {
-            if (root.editing)
+            if (albumPicker.visible)
+                albumPicker.close();
+            else if (root.editing)
                 Controller.cancel_edit();
             else if (filterField.text !== "")
                 filterField.text = "";
@@ -776,6 +783,14 @@ Window {
             font.family: FontFamily
             font.pixelSize: Metrics.ui - 2
         }
+    }
+
+    AlbumPicker {
+        id: albumPicker
+
+        objectName: "albumPicker"
+        onAccepted: (artist, albums) => Controller.import_albums(artist, albums)
+        onClosed: tree.forceActiveFocus()
     }
 
     ContextMenu {

@@ -1,4 +1,3 @@
-import urllib.error
 from types import SimpleNamespace
 from unittest import mock
 
@@ -6,10 +5,9 @@ import pytest
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QGuiApplication
 
-from lyrix import discovery
 from lyrix.catalog import Catalog
 from lyrix.ui import state
-from lyrix.ui.controller import Controller, _norm, _pick_album
+from lyrix.ui.controller import Controller, _drop_editions, _norm, _pick_album
 from lyrix.ui.models import CatalogModel
 
 
@@ -31,6 +29,8 @@ class FakeGenius:
         self.pages = {}
         self.songs_by_id = {}
         self.search_result = None
+        self.artists = []
+        self.album_pages = []
 
     def add_album(self, id_, name, tracks, artist="Band"):
         self.albums[id_] = SimpleNamespace(
@@ -45,7 +45,16 @@ class FakeGenius:
             {"index": "album", "result": {"id": i, "name": a.name, "artist": a.artist}}
             for i, a in self.albums.items()
         ]
+        hits += [{"index": "artist", "result": a} for a in self.artists]
         return {"sections": [{"hits": hits}]}
+
+    def artist_albums(self, artist_id, per_page, page):
+        assert artist_id == 9
+        more = page < len(self.album_pages)
+        return {
+            "albums": self.album_pages[page - 1],
+            "next_page": page + 1 if more else None,
+        }
 
     def search_album(self, album_id, fetch_lyrics):
         assert fetch_lyrics is False
@@ -79,10 +88,86 @@ def stored(ctl):
     }
 
 
-def import_albums(ctl, *titles):
-    albums = [{"title": t, "year": "1999"} for t in titles]
-    with mock.patch.object(discovery, "studio_albums", return_value=("Band", albums)):
-        ctl._run_import_albums("band")
+def choice(id_, name, year="", kind="album"):
+    return {"id": id_, "type": kind, "name": name, "year": year, "stored": False}
+
+
+def listed(id_, name, year=None, kind="album"):
+    released = {"year": year} if year else None
+    return {
+        "id": id_,
+        "name": name,
+        "album_type": kind,
+        "release_date_components": released,
+    }
+
+
+def test_artist_search_offers_albums_and_eps_without_importing(ctl):
+    ctl.catalog.add("Band", "S", "Dim & Kingdoms", "", "words")
+    ctl.genius.artists = [{"id": 1, "name": "Band Aid"}, {"id": 9, "name": "Band"}]
+    ctl.genius.album_pages = [
+        [
+            listed(3, "Undated"),
+            listed(2, "Late ", 2005, "ep"),
+            listed(4, "Hit", 2001, "single"),
+            listed(5, "On Stage", 2002, "live"),
+        ],
+        [listed(1, "Dim and Kingdoms", 1999)],
+    ]
+    found = []
+    ctl.albumsFound.connect(lambda artist, albums: found.append((artist, albums)))
+    ctl._run_list_albums("band")
+    assert found == [
+        (
+            "Band",
+            [
+                {**choice(1, "Dim and Kingdoms", "1999"), "stored": True},
+                choice(2, "Late", "2005", "ep"),
+                choice(3, "Undated"),
+            ],
+        )
+    ]
+    assert len(stored(ctl)) == 1
+
+
+def test_editions_are_hidden_only_when_the_album_is_still_listed():
+    names = [
+        "Load (Remastered Deluxe Box Set)",
+        "Load",
+        "Solo (Deluxe Edition)",
+        "Solo [2020 Remaster]",
+        "Tongue",
+        "Tongue (Swedish Version)",
+        "Self Titled",
+        "Self Titled",
+    ]
+    albums = [choice(i, name) for i, name in enumerate(names)]
+    albums.append(choice(8, "Load (Japanese Edition)", kind="ep"))
+    assert [a["id"] for a in _drop_editions(albums)] == [1, 2, 4, 5, 6, 7, 8]
+
+
+def test_artist_search_reports_when_nothing_is_found(ctl):
+    ctl._run_list_albums("Ghost")
+    ctl.genius.artists = [{"id": 9, "name": "Band"}]
+    ctl.genius.album_pages = [[]]
+    ctl._run_list_albums("Band")
+    assert ctl.statuses == [
+        "Artist not found: Ghost",
+        "No albums or EPs found for: Band",
+    ]
+
+
+def test_import_takes_only_chosen_albums_and_survives_a_failure(ctl):
+    ctl.catalog.add("Band", "Old", "Dim & Kingdoms", "", "words")
+    ctl.genius.add_album(1, "Dim and Kingdoms", [FakeSong("X")])
+    ctl.genius.add_album(2, "Unwanted", [FakeSong("Y")])
+    ctl.genius.pages = {"X": "x", "Y": "y"}
+    ctl._run_import_albums("Band", [choice(404, "Gone"), choice(1, "Dim and Kingdoms")])
+    assert stored(ctl) == {
+        ("Band", "Dim & Kingdoms", "Old"): "words",
+        ("Band", "Dim & Kingdoms", "X"): "x",
+    }
+    assert ctl.statuses[-1] == "Band: 1 new, 1 albums could not be imported"
 
 
 def test_update_song_never_swaps_in_another_song(ctl):
@@ -122,31 +207,14 @@ def test_update_does_not_move_onto_edited_song(ctl):
     assert stored(ctl) == before
 
 
-def test_import_skips_album_by_another_artist(ctl):
-    ctl.genius.add_album(1, "Rare Record", [FakeSong("X")], artist="Someone Else")
-    ctl.genius.add_album(2, "Other Record", [FakeSong("Y")])
-    ctl.genius.pages = {"X": "x", "Y": "y"}
-    import_albums(ctl, "Rare Record")
-    assert stored(ctl) == {}
-    assert ctl.statuses[-1] == "Imported 0 songs, 1 albums not found"
-
-
 def test_update_after_import_does_not_duplicate_album(ctl):
     ctl.genius.add_album(1, "Dim & Kingdoms", [FakeSong("S")])
     ctl.genius.pages = {"S": "v1"}
-    import_albums(ctl, "Dim and Kingdoms")
+    ctl._run_import_albums("Band", [choice(1, "Dim and Kingdoms")])
     ctl.genius.pages = {"S": "v2"}
     ctl._run_update_album("Band", "Dim and Kingdoms")
     ctl._run_search_album("band", "dim & kingdoms")
     assert stored(ctl) == {("Band", "Dim and Kingdoms", "S"): "v2"}
-
-
-def test_import_skips_album_stored_under_other_spelling(ctl):
-    ctl.catalog.add("Band", "S", "Dim & Kingdoms", "", "words")
-    ctl.genius.add_album(1, "Dim & Kingdoms", [FakeSong("S")])
-    import_albums(ctl, "Dim and Kingdoms")
-    assert len(stored(ctl)) == 1
-    assert ctl.statuses[-1] == "Imported 0 songs, 1 albums skipped"
 
 
 def test_unreadable_page_fails_and_is_retried(ctl):
@@ -211,13 +279,6 @@ def test_worker_failure_clears_busy_and_reports(ctl):
         ctl._work(ctl._run_update_artist, "Band", {"Songs": [("Band", "One")]})
     assert ctl._busy is False
     assert "disk full" in ctl.errors[0]
-
-
-def test_musicbrainz_busy_is_explained(ctl):
-    busy = urllib.error.HTTPError("http://x", 503, "busy", {}, None)
-    with mock.patch.object(discovery, "studio_albums", side_effect=busy):
-        ctl._work(ctl._run_import_albums, "Band")
-    assert "busy" in ctl.errors[0]
 
 
 def test_toggle_keeps_selection_on_toggled_row(ctl):
